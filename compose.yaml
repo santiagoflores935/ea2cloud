@@ -15,7 +15,9 @@ services:
       - floci-data:/app/data
 
   jenkins:
-    image: jenkins/jenkins:lts
+    build:
+      context: .
+      dockerfile: Dockerfile.jenkins
     user: root
     ports:
       - "8090:8080"
