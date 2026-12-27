@@ -5,12 +5,21 @@ services:
     ports: ["127.0.0.1:4566:4566"]
     environment:
       FLOCI_HOSTNAME: floci
-      FLOCI_SERVICES_DOCKER_NETWORK: EA2_default
+      FLOCI_SERVICES_DOCKER_NETWORK: ea2_default
       FLOCI_STORAGE_MODE: persistent
       FLOCI_STORAGE_PERSISTENT_PATH: /app/data
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - floci-data:/app/data
+  frontend:
+    image: sise:ea2
+    build: .
+    ports:
+      - "18080:8080"
+    environment:
+      - API_BASE_URL=http://floci:4566/restapis/ed4d8554b4/dev/_user_request_
+    depends_on:
+      - floci
   tools:
     build:
       context: .

@@ -1,0 +1,95 @@
+name: CI/CD SISE Equipos
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: 2. Configurar Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 3. Instalar dependencias y ejecutar pruebas unitarias
+        run: |
+          pip install -r requirements.txt
+          python -m unittest discover -s tests -v
+
+      - name: 4. Empaquetar Lambda (app.py en la raíz)
+        run: |
+          cd lambda
+          zip -j ../deployment.zip app.py
+          cd ..
+          unzip -l deployment.zip
+
+      - name: 5. Configurar Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: 6. Terraform init, fmt, validate y plan
+        working-directory: terraform
+        run: |
+          terraform init -backend=false
+          terraform fmt -check
+          terraform validate
+
+      - name: 7. Levantar FLOCI local en el runner
+        run: |
+          docker run -d --name floci -p 4566:4566 \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -e FLOCI_HOSTNAME=floci \
+            -e FLOCI_SERVICES_DOCKER_NETWORK=bridge \
+            floci/floci:latest
+          sleep 10
+
+      - name: 8. Terraform apply contra FLOCI del runner
+        working-directory: terraform
+        run: |
+          terraform init
+          terraform plan -out=tfplan
+          terraform apply -auto-approve tfplan
+          echo "API_BASE_URL=$(terraform output -raw api_base_url)" >> $GITHUB_ENV
+
+      - name: 9. Construir imagen Docker del frontend
+        run: |
+          docker build -t sise:ea2 .
+          docker images sise:ea2
+
+      - name: 10. Smoke test HTTP contra API desplegada
+        run: |
+          python -c "
+          import os, urllib.request, urllib.error, json, sys
+          base = os.environ['API_BASE_URL']
+          def req(method, path, body=None):
+              data = json.dumps(body).encode() if body else None
+              r = urllib.request.Request(base + path, data=data, method=method, headers={'Content-Type': 'application/json'})
+              try:
+                  with urllib.request.urlopen(r) as resp:
+                      return resp.status, resp.read().decode()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode()
+          s1, _ = req('GET', '/health')
+          s2, _ = req('POST', '/prestamos', {'id': 'CI-01', 'equipo': 'laptop', 'responsable': 'Test CI', 'dias': 2})
+          s3, _ = req('GET', '/prestamos/CI-01')
+          s4, _ = req('POST', '/prestamos', {'id': 'CI-01', 'equipo': 'tablet', 'responsable': 'Otro', 'dias': 3})
+          s5, _ = req('POST', '/prestamos', {'id': 'CI-02', 'equipo': 'laptop', 'responsable': 'Test', 'dias': 9})
+          s6, _ = req('GET', '/prestamos/NO-EXISTE')
+          print(f'Health:{s1} Create:{s2} Get:{s3} Dup:{s4} Bad:{s5} Miss:{s6}')
+          assert (s1, s2, s3, s4, s5, s6) == (200, 201, 200, 409, 400, 404), 'Smoke test falló'
+          "
+
+      - name: 11. Archivar artefacto deployment.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: lambda-deployment-zip
+          path: deployment.zip
